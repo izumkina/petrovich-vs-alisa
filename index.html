@@ -649,37 +649,39 @@ function heads(t) {
 const dlg = $('dlg'); let big = null, no = -1, on = false, ended = false, base = 0, from = 0, want = 0, ctx = null, vol = null, src = null, buf = null, muted = false;
 try { navigator.audioSession.type = 'playback'; } catch {}
 const clock = () => ctx?.state === 'running' ? ctx.currentTime : performance.now() / 1000;
-let kind = ''; const now = () => { const k = ctx?.state === 'running' ? 'a' : 'p'; if (k !== kind && on) { from = clock() - last + base; kind = k; if (k === 'a') sing(last); } return last = base + clock() - from; }; let last = 0;
+let vid = null, kind = ''; const now = () => { if (vid) return vid.currentTime; const k = ctx?.state === 'running' ? 'a' : 'p'; if (k !== kind && on) { from = clock() - last + base; kind = k; if (k === 'a') sing(last); } return last = base + clock() - from; }; let last = 0;
 const hush = () => { try { src?.stop(); } catch {} src = null; };
 function sing(t) { hush(); if (!buf || ctx?.state !== 'running') return; src = ctx.createBufferSource(); src.buffer = buf; src.connect(vol); src.start(0, Math.max(0, Math.min(t, buf.duration - .01))); }
 const ui = () => { $('paused').hidden = on; $('screen').setAttribute('aria-label', on ? 'Пауза' : 'Смотреть'); $('next').classList.toggle('hey', ended); $('mute').querySelector('.on').style.display = muted ? 'none' : ''; $('mute').querySelector('.off').style.display = muted ? '' : 'none'; };
-function play(t) { base = last = t; from = clock(); kind = ctx?.state === 'running' ? 'a' : 'p'; on = true; ended = false; sing(t); ui(); }
-function pause() { if (on) base = Math.min(big.dur, now()); on = false; hush(); ui(); }
+function play(t) { if (vid) { on = true; ended = false; if (Math.abs(vid.currentTime - t) > .05) vid.currentTime = t; vid.play().catch(e => { if (e.name === 'NotAllowedError') { on = false; ui(); } }); ui(); return; } base = last = t; from = clock(); kind = ctx?.state === 'running' ? 'a' : 'p'; on = true; ended = false; sing(t); ui(); }
+function pause() { if (on) base = Math.min(big.dur, now()); on = false; vid?.pause(); hush(); ui(); }
+const drop = () => { if (vid) { vid.onerror = null; vid.pause(); vid.removeAttribute('src'); vid.load(); vid.remove(); vid = null; } };
 async function open(i, tap = true) {
   const id = ++want; if (tap) { ctx = Sound.wake(); if (!vol) { vol = ctx.createGain(); vol.connect(ctx.destination); } }
-  if (!dlg.open) dlg.showModal(); on = false; hush(); buf = null; live = null; no = i; const ep = EP[i];
+  if (!dlg.open) dlg.showModal(); on = false; hush(); drop(); buf = null; live = null; no = i; const ep = EP[i];
   $('big').replaceChildren(); big = new Film($('big'), ep); $('name').textContent = `${i + 1}. ${ep.title}`; $('prev').disabled = i === 0; $('next').disabled = i === EP.length - 1; history.replaceState(null, '', '#' + (i + 1)); ended = false; base = 0; bar(0); big.draw(0); ui();
   if (!tap) return; $('paused').hidden = true;
+  // видеофайл рядом со страницей; если его нет, серия рисуется на лету
+  const v = vid = document.createElement('video'); v.playsInline = true; v.preload = 'auto'; v.muted = muted; v.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover'; $('big').append(v);
+  const bad = new Promise(r => { v.onerror = () => r(true); v.onloadeddata = () => r(false); }); v.src = `ep${i + 1}.mp4`; play(0); if (!await bad || id !== want) return; drop(); on = false;
   const b = await Promise.race([Sound.get(i).catch(() => null), new Promise(r => setTimeout(r, 5000, null))]); if (id !== want || !dlg.open) return; buf = b; play(0);
 }
 const bar = t => { const p = t / (big?.dur || 1); if (document.activeElement !== $('seek') || on) $('seek').value = p * 1000; $('seek').style.setProperty('--p', p * 100 + '%'); };
-$('screen').onclick = () => on ? pause() : buf ? play(ended ? 0 : base) : open(no);
+$('screen').onclick = () => on ? pause() : vid || buf ? play(ended ? 0 : vid ? vid.currentTime : base) : open(no);
 $('prev').onclick = () => open(no - 1); $('next').onclick = () => open(no + 1); $('close').onclick = () => dlg.close();
-$('mute').onclick = () => { muted = !muted; if (vol) vol.gain.value = muted ? 0 : 1; ui(); };
-$('seek').oninput = e => { const t = e.target.value / 1000 * big.dur, was = on; pause(); base = t; ended = false; big.draw(t); bar(t); if (was) play(t); else ui(); };
-dlg.onclose = () => { want++; on = false; hush(); $('big').replaceChildren(); big = null; history.replaceState(null, '', location.pathname + location.search); };
+$('mute').onclick = () => { muted = !muted; if (vol) vol.gain.value = muted ? 0 : 1; if (vid) vid.muted = muted; ui(); };
+$('seek').oninput = e => { const t = e.target.value / 1000 * big.dur, was = on; pause(); base = t; ended = false; if (vid) vid.currentTime = t; else big.draw(t); bar(t); if (was) play(t); else ui(); };
+dlg.onclose = () => { want++; on = false; hush(); drop(); $('big').replaceChildren(); big = null; history.replaceState(null, '', location.pathname + location.search); };
 dlg.onkeydown = e => { if (e.target === $('seek')) return; if (e.key === 'ArrowRight' && no < EP.length - 1) open(no + 1); if (e.key === 'ArrowLeft' && no > 0) open(no - 1); };
 document.addEventListener('visibilitychange', () => { if (document.hidden && on) pause(); });
 
 function tick(ms) {
-  if (dlg.open) { if (on) { const t = now(); if (t >= big.dur) { base = big.dur; on = false; ended = true; hush(); big.draw(big.dur); bar(big.dur); ui(); } else { big.draw(t); bar(t); } } }
+  if (dlg.open) { if (on) { const t = now(); if (vid ? vid.ended : t >= big.dur) { base = big.dur; on = false; ended = true; hush(); if (!vid) big.draw(big.dur); bar(big.dur); ui(); } else { if (!vid) big.draw(t); bar(t); } } }
   else { if (!calm) heads(ms / 1000); if (live) live.card.film.draw((ms - live.at) / 1000 % live.card.film.dur); }
   requestAnimationFrame(tick);
 }
 Promise.all([500, 700, 900].map(w => document.fonts.load(w + ' 40px Rubik', 'ПЕТРОВИЧ vs 1'))).catch(() => {}).then(() => { ground(); cards.forEach(c => c.film.draw(c.ep.poster)); heads(1); }); requestAnimationFrame(tick);
 const h = +location.hash.slice(1); if (h >= 1 && h <= EP.length) { open(h - 1, false); }
-// звук готовим заранее, по одной серии
-addEventListener('load', () => setTimeout(async () => { for (let i = 0; i < EP.length; i++) { await Sound.get(i).catch(() => {}); await new Promise(r => setTimeout(r, 200)); } }, 600));
 </script>
 </body>
 </html>
